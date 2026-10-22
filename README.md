@@ -14,6 +14,10 @@
 - **[RC MCP](server/mcp_server_rc/README.md)**：资源中心——全局资源检索与分组管理、资源关系
   查询、ResourceQL 高级查询。
 
+### 数据库
+
+- **[GaussDB Data MCP](server/mcp_server_gaussdb_data/README.md)**：数据面 SQL 执行——AI 经标准 MCP 协议安全查询与操作 GaussDB（三层数据防护、双传输、审计）。
+
 ## 开发者文档
 
 完整开发指南见 [docs/development/](docs/development/README.md)，按功能特性拆为 10 篇：核心包逐模块 API、

@@ -308,9 +308,9 @@ connection_id 缺失
 
 ### 4.7 审计（`audit.py`）
 
-- 每次工具调用一行 JSONL，**恒写 stderr**，配置了 `GAUSSDB_DATA_MCP_AUDIT_FILE` 时同时追加文件；
-- 字段：`ts`（UTC ISO）、`event: "tool_call"`、core 中间件产生的 tool/risk/decision/params 等、`client`（HTTP 下为 token 名，stdio 为 `"stdio"`）；
-- `query` 键截断到 2000 字符（诊断需要），其余字符串参数 200 字符；
+- 每次工具调用一行 JSONL，**恒写 stderr**，配置了 `GAUSSDB_DATA_MCP_AUDIT_FILE` 时同时追加文件；文件写入失败不中断工具调用，降级在 stderr 输出 `{"event": "audit_file_error", "path": ...}`（与 core 一致）；
+- 字段：`ts`（UTC 毫秒格式 `YYYY-MM-DDTHH:MM:SS.mmmZ`，与 core AuditLogger 一致）、`event: "tool_call"`、core 中间件产生的 tool/risk/decision/params 等、`client`（HTTP 下为 token 名，stdio 为 `"stdio"`）；
+- `query` 键截断到 2000 字符（诊断需要），其余字符串参数 200 字符；`params` 中值为 `None` 的键省略（与 core 一致）；
 - 脱敏：探测 core 的 masking 引擎（1.0 私有 `_masking` / 1.1 公开 `masking`），都没有时降级为不脱敏但照常落盘；
 - 双版本兼容：完整重写 `emit` 以放宽 query 截断（core 在方法体内硬编码 200，父类调用会被二次截断）。
 
@@ -418,7 +418,9 @@ connection_id 缺失
 
 ## 7. 失败模式与运维
 
-### 7.1 错误码（统一前缀 `GAUSSDB_DATA_MCP_`）
+### 7.1 错误码与报错格式
+
+统一约定：服务端自定义错误码使用 `GAUSSDB_DATA_MCP_` 前缀；通用框架错误沿用 core 的 `MCP_*`（`MCP_INVALID_ARGS` / `MCP_CREDENTIAL_ERROR` / `MCP_READ_ONLY` / `MCP_GUARDRAIL_*`）。错误 `message` 与 `hint` 统一英文，每个校验/业务错误均带可执行 hint。
 
 | 错误码 | 触发 | 处理建议 |
 |---|---|---|

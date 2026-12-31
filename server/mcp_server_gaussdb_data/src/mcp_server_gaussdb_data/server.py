@@ -107,7 +107,11 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="GaussDB Data MCP Server")
     parser.add_argument("-t", "--transport", choices=("stdio", "streamable-http"), default="stdio")
     args = parser.parse_args()
-    logging.basicConfig(stream=sys.stderr, level=logging.WARNING)
+    logging.basicConfig(
+        stream=sys.stderr,
+        level=logging.WARNING,
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+    )
     settings = DataMcpSettings.from_env()
     server = build_sql_server()
     if args.transport == "stdio":
@@ -116,7 +120,7 @@ def main() -> None:
     if settings.server_host not in _LOOPBACK and not settings.tokens_file:
         raise SystemExit(
             "Refusing to listen on a non-loopback address without GAUSSDB_DATA_MCP_TOKENS_FILE. "
-            "This is fail-closed by design (survey/00 §4.2)."
+            "This is fail-closed by design."
         )
     import uvicorn
 

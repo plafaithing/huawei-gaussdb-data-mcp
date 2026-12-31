@@ -86,7 +86,8 @@ def _exec_failed(exc: Exception) -> McpToolError:
     return McpToolError(
         "GAUSSDB_DATA_MCP_EXEC_FAILED",
         prefix + detail,
-        hint="Check the SQL syntax; if a pooled connection was reclaimed, retrying once is safe.",
+        hint="Check the SQL syntax and network connectivity; if the DAS session was stale, "
+             "retrying once is safe.",
     )
 
 
@@ -223,6 +224,8 @@ def _run_explain(query: str, instance: str | None = None) -> dict[str, Any]:
         raise McpToolError(
             "GAUSSDB_DATA_MCP_RISK_MISMATCH",
             f"gaussdb_explain_sql only accepts SELECT-class statements, got {result.kind}.",
+            hint="Use EXPLAIN only with SELECT / TABLE / WITH ... SELECT; use the execute "
+                 "tools for other statements.",
         )
     creds = DbCredentials.load(settings, instance)
     try:

@@ -27,6 +27,7 @@ def _validate_identifier(value: str, name: str) -> str:
         raise McpToolError(
             "GAUSSDB_DATA_MCP_INVALID_IDENTIFIER",
             f"{name} must match [A-Za-z_][A-Za-z0-9_$]*.",
+            hint="Use a valid unquoted SQL identifier (letters, digits, _ and $).",
         )
     return value
 

@@ -22,6 +22,12 @@ from huaweicloud_mcp_core.guardrails.audit import AuditLogger
 client_name: ContextVar[str] = ContextVar("mcp_server_gaussdb_data_client", default="stdio")
 
 
+def _utc_timestamp() -> str:
+    """与 core AuditLogger 相同的 UTC 毫秒时间戳格式（YYYY-MM-DDTHH:MM:SS.mmmZ）。"""
+    now = datetime.now(timezone.utc)
+    return now.strftime("%Y-%m-%dT%H:%M:%S.") + f"{now.microsecond // 1000:03d}Z"
+
+
 class SqlAuditLogger(AuditLogger):
     def __init__(self, file_path: str | None = None, *, sql_trunc: int = 2000) -> None:
         super().__init__(file_path=file_path)
@@ -31,7 +37,7 @@ class SqlAuditLogger(AuditLogger):
         # 归一两种调用形态：1.1.x 位置传 dict；1.0.0 kwargs 传字段。
         source: dict[str, Any] = args[0] if args else event
         payload: dict[str, Any] = {
-            "ts": datetime.now(timezone.utc).isoformat(),
+            "ts": _utc_timestamp(),
             "event": "tool_call",
             **source,
             "client": client_name.get(),
@@ -45,13 +51,19 @@ class SqlAuditLogger(AuditLogger):
                     else value[:200] if isinstance(value, str) else value
                 )
                 for key, value in params.items()
+                if value is not None
             }
             masker = getattr(self, "masking", None) or getattr(self, "_masking", None)
             if masker is not None:
                 trimmed = masker.mask(trimmed)
             payload["params"] = trimmed
-        line = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+        self.events.append(payload)
+        line = json.dumps(payload, ensure_ascii=False, default=str)
         sys.stderr.write(line + "\n")
         if self.file_path:
-            with Path(self.file_path).open("a", encoding="utf-8") as stream:
-                stream.write(line + "\n")
+            try:
+                with Path(self.file_path).open("a", encoding="utf-8") as stream:
+                    stream.write(line + "\n")
+            except OSError:
+                fallback = json.dumps({"event": "audit_file_error", "path": self.file_path})
+                sys.stderr.write(fallback + "\n")

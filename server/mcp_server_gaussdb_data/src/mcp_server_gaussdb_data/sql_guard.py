@@ -71,7 +71,11 @@ class SqlClassification:
 
 
 def _reject(code: str, message: str, hint: str | None = None) -> NoReturn:
-    raise McpToolError(f"GAUSSDB_DATA_MCP_{code}", message, hint=hint)
+    raise McpToolError(
+        f"GAUSSDB_DATA_MCP_{code}",
+        message,
+        hint=hint or "Use a single whitelisted SQL statement with the matching tool channel.",
+    )
 
 
 def _is_comment(token: sqlparse.sql.Token) -> bool:

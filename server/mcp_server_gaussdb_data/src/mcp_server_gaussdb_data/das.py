@@ -55,6 +55,14 @@ def _die(code: str, message: str, hint: str | None = None) -> McpToolError:
     return McpToolError(code, message, hint=hint) if hint else McpToolError(code, message)
 
 
+def _auth_error(err: str) -> McpToolError:
+    return _die(
+        "GAUSSDB_DATA_MCP_DAS_AUTH_FAILED",
+        f"Incorrect database password (it may have been changed): {err[:200]}",
+        hint="Update 'password' in the credentials entry; remove or reset 'activated', then retry.",
+    )
+
+
 def _is_auth_error(err: str) -> bool:
     low = err.lower()
     return ("password" in low or "密码" in err or "authentication" in low
@@ -195,6 +203,8 @@ class DasBackend:
                 "GAUSSDB_DATA_MCP_DAS_PROJECT_UNRESOLVED",
                 f"Cannot resolve project_id for region '{creds.das_region}': "
                 f"{json.dumps(resp, ensure_ascii=False)[:200]}",
+                hint="Check IAM projects:list permission for the AK/SK or set 'project_id' "
+                     "explicitly in credentials.json.",
             )
         with self._lock:
             self._project_cache[cache_key] = pid
@@ -213,6 +223,8 @@ class DasBackend:
             raise _die(
                 "GAUSSDB_DATA_MCP_DAS_REGISTER_FAILED",
                 f"DAS register rejected: {json.dumps(resp, ensure_ascii=False)[:300]}",
+                hint="Check instance_id/user/password and that DAS RegisterDbUser is available "
+                     "for this instance.",
             )
         return str(uid)
 
@@ -235,8 +247,10 @@ class DasBackend:
         if not (creds.instance_id and creds.user and creds.password):
             raise _die(
                 "GAUSSDB_DATA_MCP_DAS_NO_CONNECTION",
-                "das driver requires das_connection_id; auto-register needs "
+                "das_connection_id is missing; auto-register needs "
                 "instance_id/user/password in the instance entry.",
+                hint="Set 'das_connection_id' or provide instance_id/user/password so the "
+                     "connection can be auto-registered.",
             )
         existing = self._find_db_user(creds, creds.instance_id)
         # 查重命中直接使用（不重复注册：一个数据库用户仅能注册一个连接）
@@ -256,6 +270,7 @@ class DasBackend:
             raise _die(
                 "GAUSSDB_DATA_MCP_DAS_EXECUTE_FAILED",
                 f"DAS execute rejected: {json.dumps(resp, ensure_ascii=False)[:300]}",
+                hint="Check the DAS connection id and instance status.",
             )
         return http.post(
             _RESULT_PATH.format(project=project, conn=conn), {"execute_id": exec_id}
@@ -275,7 +290,11 @@ class DasBackend:
         时间间隔**——结果有时效，本方法内部禁止插入 sleep/节流/其他逻辑。
         """
         if not creds.dbname:
-            raise _die("GAUSSDB_DATA_MCP_DAS_NO_DATABASE", "das driver requires database_name.")
+            raise _die(
+                "GAUSSDB_DATA_MCP_DAS_NO_DATABASE",
+                "DAS execution requires database_name.",
+                hint="Set 'dbname' in the credentials instance entry.",
+            )
         # 流程第一步：用户可不填 project_id，用 AK/SK + region 从 IAM 换取并缓存；
         # 后续所有 DAS 接口路径都必须带 project。
         project = self._project(creds)
@@ -381,12 +400,7 @@ class DasBackend:
         if not err:
             return
         if _is_auth_error(err):
-            raise _die(
-                "GAUSSDB_DATA_MCP_DAS_AUTH_FAILED",
-                f"账号密码错误，可能密码已更换：{err[:200]}",
-                hint="Update 'password' in the credentials entry (and remove/reset the "
-                     "'activated' flag), then retry.",
-            )
+            raise _auth_error(err)
         if _is_session_error(err):
             raise _die(
                 "GAUSSDB_DATA_MCP_DAS_SESSION_EXPIRED",
@@ -395,7 +409,11 @@ class DasBackend:
                      "query timeout. Verify the credentials password, remove/reset "
                      "'activated', and retry.",
             )
-        raise _die("GAUSSDB_DATA_MCP_SQL_ERROR", f"DAS SQL error: {err}")
+        raise _die(
+            "GAUSSDB_DATA_MCP_SQL_ERROR",
+            f"DAS SQL error: {err}",
+            hint="Fix the SQL statement according to the database error message.",
+        )
 
     def _relogin(
         self, creds: DbCredentials, http: _DasHttp, conn: str, project: str, *,
@@ -426,13 +444,12 @@ class DasBackend:
         if not err:
             return
         if _is_auth_error(err):
-            raise _die(
-                "GAUSSDB_DATA_MCP_DAS_AUTH_FAILED",
-                f"账号密码错误，可能密码已更换：{err[:200]}",
-                hint="Update 'password' in the credentials entry (and remove/reset the "
-                     "'activated' flag), then retry.",
-            )
-        raise _die("GAUSSDB_DATA_MCP_DAS_LOGIN_FAILED", f"DAS login failed: {err[:200]}")
+            raise _auth_error(err)
+        raise _die(
+            "GAUSSDB_DATA_MCP_DAS_LOGIN_FAILED",
+            f"DAS login failed: {err[:200]}",
+            hint="Check network connectivity, AK/SK, region and the DAS connection id.",
+        )
 
 
 class DasConnection:

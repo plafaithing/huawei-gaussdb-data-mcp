@@ -9,7 +9,11 @@ from huaweicloud_mcp_core.errors import McpToolError
 def _env_bool(name: str, default: bool) -> bool:
     value = os.getenv(name, str(default)).lower()
     if value not in {"true", "false", "1", "0", "yes", "no"}:
-        raise McpToolError("MCP_INVALID_ARGS", f"{name} must be true or false.")
+        raise McpToolError(
+            "MCP_INVALID_ARGS",
+            f"{name} must be true or false.",
+            hint=f"Set {name} to true or false (default: {str(default).lower()}).",
+        )
     return value in {"true", "1", "yes"}
 
 
@@ -19,7 +23,11 @@ def _env_int(name: str, default: str) -> int:
     try:
         return int(raw)
     except ValueError:
-        raise McpToolError("MCP_INVALID_ARGS", f"{name} must be an integer.") from None
+        raise McpToolError(
+            "MCP_INVALID_ARGS",
+            f"{name} must be an integer.",
+            hint=f"Set {name} to an integer (default: {default}).",
+        ) from None
 
 
 def _env_csv(name: str) -> tuple[str, ...]:
@@ -67,7 +75,15 @@ class DataMcpSettings:
             max_sql_chars=_env_int("GAUSSDB_DATA_MCP_MAX_SQL_CHARS", "65536"),
         )
         if not 1 <= settings.server_port <= 65535:
-            raise McpToolError("MCP_INVALID_ARGS", "MCP_SERVER_PORT must be 1..65535.")
+            raise McpToolError(
+                "MCP_INVALID_ARGS",
+                "MCP_SERVER_PORT must be 1..65535.",
+                hint="Set MCP_SERVER_PORT to an integer between 1 and 65535.",
+            )
         if settings.max_rows < 1:
-            raise McpToolError("MCP_INVALID_ARGS", "MAX_ROWS must be >= 1.")
+            raise McpToolError(
+                "MCP_INVALID_ARGS",
+                "MAX_ROWS must be >= 1.",
+                hint="Set GAUSSDB_DATA_MCP_MAX_ROWS to an integer >= 1.",
+            )
         return settings

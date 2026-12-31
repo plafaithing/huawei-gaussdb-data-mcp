@@ -124,6 +124,22 @@ async def test_audit_client_name_from_contextvar(tmp_path):
     assert event["client"] == "dify"
 
 
+def test_audit_timestamp_format_and_file_failure_fallback(tmp_path, capsys):
+    from mcp_server_gaussdb_data.audit import SqlAuditLogger, _utc_timestamp
+
+    ts = _utc_timestamp()
+    assert ts.endswith("Z") and len(ts) == 24
+    log = tmp_path / "missing-dir" / "audit.jsonl"
+    logger = SqlAuditLogger(file_path=str(log))
+    logger.emit({"tool": "sql_query", "params": {"query": "SELECT 1", "ignored": None}})
+    lines = capsys.readouterr().err.splitlines()
+    event = json.loads(lines[0])
+    assert event["ts"].endswith("Z")
+    assert "ignored" not in event["params"]
+    assert json.loads(lines[-1]) == {"event": "audit_file_error", "path": str(log)}
+    assert len(logger.events) == 1
+
+
 def test_build_sql_server_wiring():
     from mcp_server_gaussdb_data.server import build_sql_server
     server = build_sql_server()

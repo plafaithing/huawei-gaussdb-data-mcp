@@ -44,7 +44,11 @@ def _read_secret_file(path: str) -> dict[str, Any]:
             hint=f"Atomically replace '{path}' with valid JSON and mode 0600 ({exc}).",
         ) from None
     if not isinstance(value, dict):
-        raise McpToolError("MCP_CREDENTIAL_ERROR", "Credential file must be a JSON object.")
+        raise McpToolError(
+            "MCP_CREDENTIAL_ERROR",
+            "Credential file must be a JSON object.",
+            hint=f"Write a JSON object at '{path}' with mode 0600.",
+        )
     return value
 
 
@@ -241,7 +245,11 @@ def load_tokens(path: str) -> dict[str, str]:
     if not isinstance(tokens, dict) or not all(
         isinstance(k, str) and isinstance(v, str) and v for k, v in tokens.items()
     ):
-        raise McpToolError("MCP_CREDENTIAL_ERROR", 'tokens.json must be {"tokens": {name: token}}.')
+        raise McpToolError(
+            "MCP_CREDENTIAL_ERROR",
+            'tokens.json must be {"tokens": {name: token}}.',
+            hint='Format: {"tokens": {"<client-name>": "<printable-ascii-token>"}}.',
+        )
     for name, token in tokens.items():
         if not token.isascii() or not token.isprintable():
             raise McpToolError(

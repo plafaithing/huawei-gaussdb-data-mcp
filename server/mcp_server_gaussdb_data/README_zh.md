@@ -141,7 +141,7 @@ Claude Code 也可用快捷命令：`claude mcp add gaussdb-data -- <上面的�
 
 | 机制 | 触发 | 行为 |
 |---|---|---|
-| panelKey | CREATE/DROP DATABASE | 请求自动携带 DAS 面板会话 id，schema 路由到 `dbe_alert`（否则 DAS 包事务执行，GaussDB 拒绝且错误被吞、伪装成功）。当前使用研发提供的固定值（随机 UUID 不被 DAS 识别），发放机制待研发确认 |
+| panelKey | CREATE/DROP DATABASE | 请求自动携带 DAS 面板会话 id，schema 路由到 `dbe_alert`（否则 DAS 包事务执行，GaussDB 拒绝且错误被吞、伪装成功）。当前使用 DAS 侧生成的固定值（随机 UUID 不被 DAS 识别），先按该值运行，正式发放机制待 DAS/研发确认 |
 | errorMessage fail-fast | DAS 吞错（状态层全"成功"） | 立即报错：普通 SQL 错误抛 `GAUSSDB_DATA_MCP_SQL_ERROR`；密码/认证类归一为 `GAUSSDB_DATA_MCP_DAS_AUTH_FAILED`；会话失效类（DAS.3048/logout）归一为 `GAUSSDB_DATA_MCP_DAS_SESSION_EXPIRED` |
 | verified | 建库/删库完成 | 自动查 pg_database 确认生效 |
 | 会话自愈 | 取结果空壳 / DAS.3048 / logout 类错误 | 曾激活先免密 `retry_login` 续期；仍失效或长期未激活则带密码重新激活并重试一次；仍失败则复位 activated 并报明确错误（会话失效类归一为 `GAUSSDB_DATA_MCP_DAS_SESSION_EXPIRED`） |

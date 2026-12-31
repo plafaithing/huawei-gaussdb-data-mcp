@@ -78,6 +78,15 @@ def test_das_host_override(tmp_path, monkeypatch):
     assert creds.das_host == "das.test.local"
 
 
+def test_activated_bool_parsed_not_truthy_string(tmp_path, monkeypatch):
+    f = tmp_path / "credentials.json"
+    base = {"das_connection_id": "c-1", "dbname": "d", "user": "u", "password": "p"}
+    _write_secret(f, {"ak": "A", "sk": "S", "instances": {"i1": {**base, "activated": False}}})
+    assert DbCredentials.load(_settings(monkeypatch, f)).das_activated is False
+    _write_secret(f, {"ak": "A", "sk": "S", "instances": {"i1": {**base, "activated": True}}})
+    assert DbCredentials.load(_settings(monkeypatch, f)).das_activated is True
+
+
 def test_save_das_connection_roundtrip(tmp_path):
     f = tmp_path / "credentials.json"
     _write_secret(f, {"ak": "A", "instances": {}})

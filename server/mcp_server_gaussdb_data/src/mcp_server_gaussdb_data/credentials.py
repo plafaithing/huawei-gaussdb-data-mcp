@@ -21,6 +21,15 @@ from .config import DataMcpSettings
 
 _PRIVATE_HOSTNAMES = {"localhost", "host.docker.internal"}
 
+
+def _as_bool(value: Any, default: bool = False) -> bool:
+    """JSON 布尔/字符串布尔解析（避免 bool("False") 为 True）。"""
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return value
+    return str(value).strip().lower() in {"true", "1", "yes"}
+
 def _read_secret_file(path: str) -> dict[str, Any]:
     try:
         with Path(path).expanduser().open("r", encoding="utf-8") as stream:
@@ -132,8 +141,8 @@ class DbCredentials:
                 or env_or("GAUSSDB_DATA_MCP_CLOUD_PROJECT_ID"),
                 das_region=normalize_region(entry_pick("region", region)) or region,
                 das_schema=entry_pick("schema", "public"),
-            das_host=entry_pick("das_host", ""),
-            das_activated=bool(entry_pick("activated", False)),
+                das_host=entry_pick("das_host", ""),
+                das_activated=_as_bool(entry.get("activated"), False),
             )
         else:
             creds = cls(
@@ -151,7 +160,7 @@ class DbCredentials:
                 ) or "cn-north-4",
                 das_schema=pick("schema", "") or "public",
                 das_host=pick("das_host", ""),
-                das_activated=bool(pick("activated", False)),
+                das_activated=_as_bool(secret.get("activated"), False),
             )
         missing = [
             k for k, v in (("ak", creds.das_ak), ("sk", creds.das_sk), ("region", creds.das_region),

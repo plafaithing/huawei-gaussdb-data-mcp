@@ -84,6 +84,7 @@ Claude Code 也可用快捷命令：`claude mcp add gaussdb-data -- <上面的�
 | dbname | 执行 SQL 的库。**已配置用户库则直接使用**；落在系统库（postgres 等）时首次调用 `gaussdb_list_user_databases` 获取选择/建库引导 |
 | schema | 默认 `public`（业务表/业务 DDL/DML 所在 schema，可自定义业务 schema） |
 | user/password | 连接未激活时自动 `retry_login`（带密码——实测唯一可靠激活方式）；建议保留以启用全自动自愈 |
+| activated | 自动维护的状态位，**不要手填**：密码登录激活成功后写回 true；重新激活失败时复位 false。DAS 登录态会过期（约 1 小时/长期未激活后需密码重新激活） |
 
 `project_id` 免配置（IAM `/v3/projects` 自动查询并缓存）。多实例：`instances` 下多个条目，`default_instance` 指定默认；所有执行工具有可选 `instance` 参数。
 
@@ -137,7 +138,7 @@ Claude Code 也可用快捷命令：`claude mcp add gaussdb-data -- <上面的�
 | panelKey | CREATE/DROP DATABASE | 请求自动携带随机 UUID（否则 DAS 包事务执行，GaussDB 拒绝且错误被吞、伪装成功） |
 | errorMessage fail-fast | DAS 吞错（状态层全"成功"） | 立即抛 `GAUSSDB_DATA_MCP_SQL_ERROR` |
 | verified | 建库/删库完成 | 自动查 pg_database 确认生效 |
-| 空壳自愈 | 会话失效（取结果空壳） | 自动 `retry_login`（带密码）并重试一次 |
+| 会话自愈 | 取结果空壳 / DAS.3048 / logout 类错误 | 曾激活先免密 `retry_login` 续期；仍失效或长期未激活则带密码重新激活并重试一次；仍失败则复位 activated 并报明确错误（会话失效类归一为 `GAUSSDB_DATA_MCP_DAS_SESSION_EXPIRED`） |
 | 限流退避 | 请求挂死 | 不自动重试，报错交由调用方决策 |
 
 ## 7. 使用纪律

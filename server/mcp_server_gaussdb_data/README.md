@@ -84,6 +84,7 @@ Note: Dify supports the HTTP transport only — use the streamable-http form for
 | dbname | Database where SQL runs. **If already a user database it is used directly**; when it lands on a system database (postgres etc.) call `gaussdb_list_user_databases` once for selection/creation guidance |
 | schema | Default `public` (where business tables/DDL/DML live; use your own business schema if needed). CREATE/DROP DATABASE is routed to the system schema automatically |
 | user/password | Auto `retry_login` (with password — the only reliably verified activation form) when the connection is stale; keep it for fully automatic self-healing |
+| activated | Auto-maintained state flag, **do not set manually**: written true after a password login succeeds; reset to false when re-activation fails. The DAS session expires (~1 hour / after long inactivity, password login is required to re-activate) |
 
 `project_id` needs no configuration (queried from IAM and cached). Multi-instance: several entries under `instances` with `default_instance`; every execution tool accepts an optional `instance` parameter.
 
@@ -137,7 +138,7 @@ Exactly one statement per call; multi-statement, UTILITY and dangerous functions
 | panelKey | CREATE/DROP DATABASE | random UUID auto-applied (otherwise DAS wraps the statement in a transaction, GaussDB rejects it and the error is swallowed as a fake success) |
 | errorMessage fail-fast | DAS swallows SQL errors (success-state code/status) | raises `GAUSSDB_DATA_MCP_SQL_ERROR` immediately |
 | verified | database created/dropped | pg_database queried automatically to confirm |
-| blank-shell self-heal | stale session (empty result shell) | auto `retry_login` (with password) and one retry |
+| session self-heal | empty result shell / DAS.3048 / logout-class error | if previously activated, try password-less `retry_login` renewal first; if still stale or long-inactive, re-activate with password and retry once; on failure reset activated and raise a clear error (session errors normalized to `GAUSSDB_DATA_MCP_DAS_SESSION_EXPIRED`) |
 | rate-limit backoff | hung request | no auto-retry; the error is surfaced to the caller |
 
 ## 7. Usage discipline

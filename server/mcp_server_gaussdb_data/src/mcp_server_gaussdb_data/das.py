@@ -55,6 +55,31 @@ def _die(code: str, message: str, hint: str | None = None) -> McpToolError:
     return McpToolError(code, message, hint=hint) if hint else McpToolError(code, message)
 
 
+def _is_auth_error(err: str) -> bool:
+    low = err.lower()
+    return ("password" in low or "密码" in err or "authentication" in low
+            or "login denied" in low) and "logout" not in low
+
+
+def _result_error(result: dict[str, Any]) -> str:
+    err = str(result.get("errorMessage") or result.get("error_msg") or "")
+    if err:
+        return err
+    code = str(result.get("errorCodeStr") or "")
+    return code if code.upper() in {"DAS.3048", "DAS.5018"} else ""
+
+
+def _is_session_error(err: str) -> bool:
+    low = err.lower()
+    return any(m in low for m in ("das.3048", "das.5018", "logout", "exceeds 1 hour"))
+
+
+def _is_blank_shell(result: dict[str, Any]) -> bool:
+    return not (
+        result.get("metadata") or result.get("columnValues") or result.get("executeStatus")
+    )
+
+
 class _DasHttp:
     """签名 HTTP：CanonicalURI 尾补 / + SDK-HMAC-SHA256（与官方 SDK 同算法）。"""
 
@@ -133,7 +158,7 @@ class DasBackend:
 
     def __init__(self, settings: Any) -> None:
         self._settings = settings
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self._project_cache: dict[tuple[str, str], str] = {}
 
     # -- 池接口（das 模式无池：free_count 恒 0） --------------------------------
@@ -222,6 +247,27 @@ class DasBackend:
                                 new_id, creds.dbname or None)
         return replace(creds, das_connection_id=new_id)
 
+    def _execute_once(
+        self, http: _DasHttp, project: str, conn: str, body: dict[str, Any]
+    ) -> dict[str, Any]:
+        resp = http.post(_EXECUTE_PATH.format(project=project, conn=conn), body)
+        exec_id = resp.get("executeId")
+        if not resp.get("success") or not exec_id:
+            raise _die(
+                "GAUSSDB_DATA_MCP_DAS_EXECUTE_FAILED",
+                f"DAS execute rejected: {json.dumps(resp, ensure_ascii=False)[:300]}",
+            )
+        return http.post(
+            _RESULT_PATH.format(project=project, conn=conn), {"execute_id": exec_id}
+        )
+
+    @staticmethod
+    def _needs_relogin(result: dict[str, Any]) -> bool:
+        err = _result_error(result)
+        if err and _is_auth_error(err):
+            return False
+        return _is_blank_shell(result) or _is_session_error(err)
+
     def execute(self, creds: DbCredentials, settings: Any, sql: str) -> dict[str, Any]:
         """两步异步：执行受理 → 立即取结果。返回原始驼峰响应 dict。
 
@@ -230,20 +276,20 @@ class DasBackend:
         """
         if not creds.dbname:
             raise _die("GAUSSDB_DATA_MCP_DAS_NO_DATABASE", "das driver requires database_name.")
+        # 流程第一步：用户可不填 project_id，用 AK/SK + region 从 IAM 换取并缓存；
+        # 后续所有 DAS 接口路径都必须带 project。
+        project = self._project(creds)
         conn = creds.das_connection_id
         if not conn:
             creds = self._ensure_connection(creds, settings)  # 查重→注册→写回（survey/07 §8）
             conn = creds.das_connection_id
         http = self._http(creds)
+        activated = creds.das_activated
         # 会话生命周期（2026-11-20 实测）：login 激活一次后会话持续有效（小时级）。
         # 首连保护：未激活过的连接直接 execute 会在服务端挂死并堵死该连接队列
-        # （CONNECTION_ALREADY_LOGOUT 家族）——首次先 login，成功后标记 activated。
-        if not creds.das_activated:
-            self._relogin(creds, http, conn)  # 首连保护：未激活连接先 login
-            if settings.credentials_file:
-                from .credentials import save_das_connection
-                save_das_connection(settings.credentials_file, creds.instance_id,
-                                    creds.das_connection_id, creds.dbname or None)
+        # （CONNECTION_ALREADY_LOGOUT 家族）——首联必须带密码 login，不可跳过。
+        if not activated:
+            self._relogin(creds, http, conn, project, with_password=True)
         body = {
             "database_name": creds.dbname,
             # schema 按语句类型动态选择（2026-11-09 实测）：
@@ -262,92 +308,131 @@ class DasBackend:
         # panelKey：CREATE/DROP DATABASE 必须携带有效面板 id（survey/07 实测）
         if _CROSS_DB_DDL_RE.match(sql):
             body["panelKey"] = _PANEL_KEY
-        resp = http.post(_EXECUTE_PATH.format(project=self._project(creds), conn=conn), body)
-        exec_id = resp.get("executeId")
-        if not resp.get("success") or not exec_id:
-            raise _die(
-                "GAUSSDB_DATA_MCP_DAS_EXECUTE_FAILED",
-                f"DAS execute rejected: {json.dumps(resp, ensure_ascii=False)[:300]}",
-            )
-        result = http.post(
-            _RESULT_PATH.format(project=self._project(creds), conn=conn), {"execute_id": exec_id}
-        )
-        # 空壳检测：未激活过的连接（或会话失效）会返回 200 空响应（无报错）——
-        # login(username-only) 自愈（DAS 用托管密码，零密码输入）后整链重试；5018 同走此路
-        if not (
-            result.get("metadata") or result.get("columnValues") or result.get("executeStatus")
-        ):
-            self._relogin(creds, http, conn)
-            time.sleep(3)  # L14：错误后立即重试会撞服务端挂起态，退避后再试
-            resp = http.post(_EXECUTE_PATH.format(project=self._project(creds), conn=conn), body)
-            exec_id = resp.get("executeId")
-            if not resp.get("success") or not exec_id:
-                raise _die(
-                    "GAUSSDB_DATA_MCP_DAS_EXECUTE_FAILED",
-                    f"DAS execute rejected after relogin: "
-                    f"{json.dumps(resp, ensure_ascii=False)[:300]}",
-                )
-            result = http.post(
-                _RESULT_PATH.format(project=self._project(creds), conn=conn),
-                {"execute_id": exec_id},
+        result = self._execute_once(http, project, conn, body)
+        if self._needs_relogin(result):
+            result = self._heal_session(
+                creds, http, project, conn, body, result, activated, settings
             )
         self._check_sql_error(result)
-        if not creds.das_activated and settings.credentials_file:
+        if _is_blank_shell(result):
+            raise _die(
+                "GAUSSDB_DATA_MCP_DAS_EMPTY_RESULT",
+                "DAS returned an empty result shell with no error message.",
+                hint="The session may be inactive; verify credentials and retry after re-login.",
+            )
+        if not activated and settings.credentials_file:
             from .credentials import save_das_connection
             save_das_connection(settings.credentials_file, creds.instance_id,
                                 creds.das_connection_id, creds.dbname or None, activated=True)
         return result
 
+    def _heal_session(
+        self,
+        creds: DbCredentials,
+        http: _DasHttp,
+        project: str,
+        conn: str,
+        body: dict[str, Any],
+        result: dict[str, Any],
+        activated: bool,
+        settings: Any,
+    ) -> dict[str, Any]:
+        """会话失效自愈：曾激活先免密续期；失败/长期未激活必须带密码重新激活。"""
+        attempts: list[bool] = []
+        if activated:
+            attempts.append(False)  # 免密续期（仅 DAS 侧仍有保存态时可用）
+        if creds.password:
+            attempts.append(True)   # 带密码重新激活（首联 / 长期未激活后）
+        if not attempts:
+            raise _die(
+                "GAUSSDB_DATA_MCP_DAS_NO_PASSWORD",
+                "DAS session is stale and no password is configured to re-activate it.",
+                hint="Add 'password' to the credentials entry or re-login from the DAS console.",
+            )
+        last = result
+        for with_password in attempts:
+            try:
+                self._relogin(creds, http, conn, project, with_password=with_password)
+            except McpToolError:
+                if with_password:
+                    self._mark_inactive(creds, settings)
+                    raise
+                continue  # 免密续期被拒 → 回退带密码重新激活
+            time.sleep(3)  # L14：错误后立即重试会撞服务端挂起态，退避后再试
+            last = self._execute_once(http, project, conn, body)
+            if not self._needs_relogin(last):
+                return last
+        # 所有激活尝试均无效：清掉 activated，避免后续继续错误跳过首联密码登录
+        self._mark_inactive(creds, settings)
+        return last
+
+    @staticmethod
+    def _mark_inactive(creds: DbCredentials, settings: Any) -> None:
+        if settings.credentials_file:
+            from .credentials import save_das_connection
+            save_das_connection(settings.credentials_file, creds.instance_id,
+                                creds.das_connection_id, creds.dbname or None, activated=False)
+
     @staticmethod
     def _check_sql_error(result: dict[str, Any]) -> None:
-        """DAS 把 SQL 执行错误吞进 errorMessage 且 errorCodeStr/executeStatus 仍为
-        成功态（实测："CREATE DATABASE cannot be executed in a transaction block."）
-        ——errorMessage 非空即视为执行失败，fail-fast。
-
-        密码错误类（用户改密后保存密码失效）：独立错误码 GAUSSDB_DATA_MCP_DAS_AUTH_FAILED，
-        明确爆给用户"账号密码错误，可能密码已更换"（研发 2026-11-25 规格）。"""
-        err = result.get("errorMessage") or ""
+        """DAS 把 SQL 错误吞进 errorMessage 且状态层仍为成功态——errorMessage 非空即失败。
+        密码错误类与 DAS.3048 会话失效类分别归一为独立错误码，避免误导性透传。"""
+        err = _result_error(result)
         if not err:
             return
-        low = err.lower()
-        if ("password" in low or "密码" in err or "authentication" in low
-                or "login denied" in low) and "logout" not in low:
+        if _is_auth_error(err):
             raise _die(
                 "GAUSSDB_DATA_MCP_DAS_AUTH_FAILED",
                 f"账号密码错误，可能密码已更换：{err[:200]}",
                 hint="Update 'password' in the credentials entry (and remove/reset the "
                      "'activated' flag), then retry.",
             )
+        if _is_session_error(err):
+            raise _die(
+                "GAUSSDB_DATA_MCP_DAS_SESSION_EXPIRED",
+                f"DAS session could not be re-activated: {err[:200]}",
+                hint="This indicates an inactive/expired DAS session, not a real 1-hour "
+                     "query timeout. Verify the credentials password, remove/reset "
+                     "'activated', and retry.",
+            )
         raise _die("GAUSSDB_DATA_MCP_SQL_ERROR", f"DAS SQL error: {err}")
 
-    def _relogin(self, creds: DbCredentials, http: _DasHttp, conn: str) -> None:
-        """会话自愈入口（研发 2026-11-25 规格）：
-        - 未激活（首连/改密后）：retry_login 带真实密码并保存（is_save_password=true）
-        - 已激活（activated=true，登录缓存约 1 小时失效）：**免密重登**（password=null，
-          后端取之前保存的密码）
-        错误分类见 _check_sql_error：logout 类免密重登可解；密码错误类必须爆给用户。"""
-        if creds.das_activated:
-            self._relogin_saved(creds, http, conn)
-        else:
-            self._relogin_with_password(creds, http, conn)
-
-    def _relogin_with_password(self, creds: DbCredentials, http: _DasHttp, conn: str) -> None:
+    def _relogin(
+        self, creds: DbCredentials, http: _DasHttp, conn: str, project: str, *,
+        with_password: bool,
+    ) -> None:
+        """登录/激活入口（研发 2026-11-25 规格）：
+        - with_password=True：带真实密码并保存（is_save_password=true），用于首联与
+          长期未激活/保存态失效后的重新激活；
+        - with_password=False：免密重登（password=null，后端取之前保存的密码），
+          仅用于已激活且有效保存态的续期。"""
+        body = {"retry_login": {
+            "databaseName": creds.dbname, "isChangePassword": False,
+            "isSavePassword": True,
+            "password": creds.password if with_password else None,
+            "username": creds.user,
+        }}
         with self._lock:
-            http.post(
-                _LOGIN_PATH.format(project=self._project(creds), conn=conn),
-                {"retry_login": {"databaseName": creds.dbname,
-                                 "isChangePassword": False, "isSavePassword": True,
-                                 "password": creds.password, "username": creds.user}},
-            )
+            resp = http.post(_LOGIN_PATH.format(project=project, conn=conn), body)
+        self._check_login_response(resp)
 
-    def _relogin_saved(self, creds: DbCredentials, http: _DasHttp, conn: str) -> None:
-        with self._lock:
-            http.post(
-                _LOGIN_PATH.format(project=self._project(creds), conn=conn),
-                {"retry_login": {"databaseName": creds.dbname,
-                                 "isChangePassword": False, "isSavePassword": True,
-                                 "password": None, "username": creds.user}},
+    @staticmethod
+    def _check_login_response(resp: dict[str, Any]) -> None:
+        """login-actions 成功返回 200 空体；失败响应必须当场暴露而不是等后续 execute。"""
+        status = resp.get("_status")
+        err = str(resp.get("errorMessage") or resp.get("error_msg") or "")
+        if isinstance(status, int) and not 200 <= status < 300:
+            err = err or f"HTTP {status}: {str(resp.get('_text') or '')[:200]}"
+        if not err:
+            return
+        if _is_auth_error(err):
+            raise _die(
+                "GAUSSDB_DATA_MCP_DAS_AUTH_FAILED",
+                f"账号密码错误，可能密码已更换：{err[:200]}",
+                hint="Update 'password' in the credentials entry (and remove/reset the "
+                     "'activated' flag), then retry.",
             )
+        raise _die("GAUSSDB_DATA_MCP_DAS_LOGIN_FAILED", f"DAS login failed: {err[:200]}")
 
 
 class DasConnection:

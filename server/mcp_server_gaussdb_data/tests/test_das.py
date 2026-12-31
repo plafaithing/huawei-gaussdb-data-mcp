@@ -278,3 +278,151 @@ def test_ensure_connection_dedup_then_register(tmp_path, monkeypatch):
     with open(str(cred), encoding='utf-8') as f:
         data = _json.load(f)
     assert data['instances']['i1']['das_connection_id'] == 'found-1'
+
+
+class _LoginHttp:
+    """记录 login 密码并可按序返回非 login 响应（用于会话自愈测试）。"""
+
+    def __init__(self, responses, login_responses=None):
+        self._responses = list(responses)
+        self._login_responses = list(login_responses or [])
+        self.logins = []
+        self.calls = []
+
+    def post(self, path, body):
+        if "login-actions" in path:
+            self.logins.append(body["retry_login"]["password"])
+            return self._login_responses.pop(0) if self._login_responses else {}
+        self.calls.append((path, body))
+        r = self._responses.pop(0)
+        if isinstance(r, Exception):
+            raise r
+        return r
+
+
+_DAS_3048 = {
+    "errorCodeStr": "DAS.3048",
+    "errorMessage": "sql execute time exceeds 1 hour, connection will be closed",
+    "rows": 0, "executeStatus": "finished",
+}
+
+
+def test_project_id_resolved_first_without_deadlock():
+    import threading
+
+    class _OrderHttp:
+        def __init__(self):
+            self.events = []
+            self._posts = [{"success": True, "executeId": "p1"}, dict(_RAW_RESULT)]
+
+        def get(self, host, path, query):
+            self.events.append(("iam", host, path, query))
+            return {"projects": [{"id": "proj-auto"}]}
+
+        def post(self, path, body):
+            if "login-actions" in path:
+                self.events.append(("login", body["retry_login"]["password"]))
+                return {}
+            self.events.append(("post", path, body))
+            return self._posts.pop(0)
+
+    http = _OrderHttp()
+    b = _backend(http)
+    creds = _creds(das_project_id="", das_activated=False)
+    out = {}
+    t = threading.Thread(target=lambda: out.setdefault(
+        "r", b.execute(creds, _settings(), "SELECT 1")), daemon=True)
+    t.start()
+    t.join(2)
+    assert not t.is_alive(), "project_id 解析/首联发生死锁"
+    assert out["r"]["rows"] == 2
+    assert http.events[0] == ("iam", "iam.myhuaweicloud.com", "/v3/projects",
+                              [("name", "cn-north-4")])
+    assert http.events[1] == ("login", "pw")  # 首联必须带密码
+    assert all("proj-auto" in path for kind, path, _ in
+               [e for e in http.events if e[0] == "post"])
+
+
+def test_activated_expired_falls_back_to_password_login(monkeypatch):
+    monkeypatch.setattr(das_mod.time, "sleep", lambda _s: None)
+    http = _LoginHttp([
+        {"success": True, "executeId": "x1"}, dict(_DAS_3048),   # 免密重登后仍失效
+        {"success": True, "executeId": "x2"}, dict(_DAS_3048),
+        {"success": True, "executeId": "x3"}, dict(_RAW_RESULT),  # 密码重激活成功
+    ])
+    b = _backend(http)
+    res = b.execute(_creds(das_activated=True), _settings(), "SELECT 1")
+    assert res["rows"] == 2
+    assert http.logins == [None, "pw"]
+
+
+def test_still_blank_after_heal_raises_empty_result(monkeypatch):
+    monkeypatch.setattr(das_mod.time, "sleep", lambda _s: None)
+    blank = {"rows": 0, "metadata": None, "columnValues": None, "executeStatus": None}
+    http = _LoginHttp([
+        {"success": True, "executeId": "b1"}, blank,
+        {"success": True, "executeId": "b2"}, blank,
+    ])
+    b = _backend(http)
+    with pytest.raises(Exception, match="empty result shell"):
+        b.execute(_creds(), _settings(), "SELECT 1")
+
+
+def test_3048_after_heal_raises_session_expired(monkeypatch):
+    monkeypatch.setattr(das_mod.time, "sleep", lambda _s: None)
+    http = _LoginHttp([
+        {"success": True, "executeId": "s1"}, dict(_DAS_3048),
+        {"success": True, "executeId": "s2"}, dict(_DAS_3048),
+        {"success": True, "executeId": "s3"}, dict(_DAS_3048),
+    ])
+    b = _backend(http)
+    with pytest.raises(Exception, match="could not be re-activated"):
+        b.execute(_creds(das_activated=True), _settings(), "SELECT 1")
+    assert http.logins == [None, "pw"]
+
+
+def test_login_http_error_raises_before_execute():
+    class _LoginFailHttp:
+        def post(self, path, body):
+            if "login-actions" in path:
+                return {"_status": 401, "_text": "unauthorized"}
+            raise AssertionError("failed login must not execute")
+
+    b = _backend(_LoginFailHttp())
+    with pytest.raises(Exception, match="DAS login failed"):
+        b.execute(_creds(das_activated=False), _settings(), "SELECT 1")
+
+
+def test_saved_login_rejected_immediately_falls_back_to_password(monkeypatch):
+    monkeypatch.setattr(das_mod.time, "sleep", lambda _s: None)
+    http = _LoginHttp(
+        [{"success": True, "executeId": "y1"}, dict(_DAS_3048),
+         {"success": True, "executeId": "y2"}, dict(_RAW_RESULT)],
+        login_responses=[{"_status": 401, "_text": "saved login rejected"}],
+    )
+    b = _backend(http)
+    res = b.execute(_creds(das_activated=True), _settings(), "SELECT 1")
+    assert res["rows"] == 2
+    assert http.logins == [None, "pw"]
+
+
+def test_failed_heal_resets_activated_in_credentials_file(tmp_path, monkeypatch):
+    import json as _json
+    monkeypatch.setattr(das_mod.time, "sleep", lambda _s: None)
+    cred = tmp_path / 'cred.json'
+    cred.write_text(_json.dumps({
+        'ak': 'A', 'sk': 'S', 'region': 'cn-north-4', 'default_instance': 'i1',
+        'instances': {'i1': {'das_connection_id': 'c1', 'dbname': 'postgres',
+                             'user': 'root', 'password': 'pw', 'activated': True}},
+    }), encoding='utf-8')
+    http = _LoginHttp([
+        {"success": True, "executeId": "z1"}, dict(_DAS_3048),
+        {"success": True, "executeId": "z2"}, dict(_DAS_3048),
+        {"success": True, "executeId": "z3"}, dict(_DAS_3048),
+    ])
+    b = _backend(http)
+    settings = DataMcpSettings(credentials_file=str(cred))
+    with pytest.raises(Exception, match="could not be re-activated"):
+        b.execute(_creds(das_activated=True, instance_id="i1"), settings, "SELECT 1")
+    data = _json.loads(cred.read_text(encoding='utf-8'))
+    assert data['instances']['i1']['activated'] is False

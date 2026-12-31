@@ -141,7 +141,7 @@ Exactly one statement per call; multi-statement, UTILITY and dangerous functions
 
 | Mechanism | Trigger | Behavior |
 |---|---|---|
-| panelKey | CREATE/DROP DATABASE | DAS panel session id auto-applied and schema routed to `dbe_alert` (otherwise DAS wraps the statement in a transaction, GaussDB rejects it and the error is swallowed as a fake success). Uses the DAS-generated fixed value (random UUIDs are not recognized by DAS) for now; formal provisioning mechanism pending DAS/R&D confirmation |
+| panelKey | CREATE/DROP DATABASE | DAS panel session id auto-applied and schema routed to `dbe_alert` (otherwise DAS wraps the statement in a transaction, GaussDB rejects it and the error is swallowed as a fake success) |
 | errorMessage fail-fast | DAS swallows SQL errors (success-state code/status) | raises immediately: ordinary SQL errors → `GAUSSDB_DATA_MCP_SQL_ERROR`; auth/password class → `GAUSSDB_DATA_MCP_DAS_AUTH_FAILED`; session-stale class (DAS.3048/logout) → `GAUSSDB_DATA_MCP_DAS_SESSION_EXPIRED` |
 | verified | database created/dropped | pg_database queried automatically to confirm |
 | session self-heal | empty result shell / DAS.3048 / logout-class error | if previously activated, try password-less `retry_login` renewal first; if still stale or long-inactive, re-activate with password and retry once; on failure reset activated and raise a clear error (session errors normalized to `GAUSSDB_DATA_MCP_DAS_SESSION_EXPIRED`) |

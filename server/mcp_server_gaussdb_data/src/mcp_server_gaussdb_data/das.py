@@ -41,8 +41,8 @@ _IAM_HOST = "iam.myhuaweicloud.com"
 _TIMEOUT = 30
 # 跨库 DDL 语句识别（大小写不敏感）：此类语句必须携带 panelKey（survey/07 实测）
 _CROSS_DB_DDL_RE = re.compile(r"^\s*(CREATE|DROP)\s+DATABASE\b", re.IGNORECASE)
-# panelKey 必须为服务端认可的有效面板会话 id（2026-11-09 实测：随机 UUID 不被
-# 识别，走事务路径必败；研发提供的固定值生效——test_flow_db 建成。发放机制待研发确认）
+# panelKey 由 DAS 侧生成（面板会话 id）；本地无法可靠复现其随机生成规则，
+# 随机 UUID 实测不被识别（2026-11-09），沿用既有可用固定值。
 _PANEL_KEY = "c1eac952-4d96-4f50-8873-86015231"
 
 
@@ -498,7 +498,7 @@ class DasCursor:
     def execute(self, sql: str, params: Any = None) -> None:
         if params:
             # 仅 metadata 工具会带参数（schema/table 已过 _IDENTIFIER 白名单）；
-            # 内联时仍做转义，双保险。DAS 命名参数化待契约验证后启用。
+            # 内联时仍做转义，双保险；命名参数化评估后不采用（DAS 侧自有操作处理）。
             for p in params:
                 if isinstance(p, (int, float)):
                     literal = str(p)

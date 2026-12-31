@@ -57,7 +57,9 @@ class SqlAuditLogger(AuditLogger):
             if masker is not None:
                 trimmed = masker.mask(trimmed)
             payload["params"] = trimmed
-        self.events.append(payload)
+        events = getattr(self, "events", None)
+        if isinstance(events, list):
+            events.append(payload)
         line = json.dumps(payload, ensure_ascii=False, default=str)
         sys.stderr.write(line + "\n")
         if self.file_path:
